@@ -123,7 +123,7 @@ def request_model(prompt, evidence):
         model = explicit_model or DEFAULT_GEMINI_MODEL
 
     body = {"model": model, "response_format": {"type": "json_object"}, "messages": [
-        {"role": "system", "content": "Create an evidence-grounded change model. Return JSON with groups: array of objects containing intent, purpose, likely_impact, claims (array of objects with claim and evidence (array of objects with file and hunk)). For hunk use the exact provided hunk header. Cite only files and hunk headers present in the evidence. Group related changes by intent."},
+        {"role": "system", "content": "Create an evidence-grounded change model. Return JSON with title (concise 5-12 word descriptive title of what the change does) and groups: array of objects containing intent, purpose, likely_impact, claims (array of objects with claim and evidence (array of objects with file and hunk)). For hunk use the exact provided hunk header. Cite only files and hunk headers present in the evidence. Group related changes by intent."},
         {"role": "user", "content": prompt + "\nEvidence:\n" + json.dumps(evidence)}]}
     request = urllib.request.Request(endpoint, data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     try:
@@ -352,7 +352,12 @@ def analyze(root, spec):
     diff = git(root, "diff", "--no-ext-diff", "--unified=3", base, head)
     changed_paths = git(root, "diff", "--no-ext-diff", "--name-only", "-z", base, head).split("\0")
     evidence = parse_diff_evidence(diff, changed_paths=changed_paths)
-    return _analyze_evidence("Selected commits:\n" + raw, evidence, selected, commits)
+    model = _analyze_evidence("Selected commits:\n" + raw, evidence, selected, commits)
+    if not str(model.get("title") or "").strip():
+        subject = git(root, "show", "-s", "--format=%s", commits[-1]).strip()
+        if subject:
+            model["title"] = subject
+    return model
 
 
 def main():

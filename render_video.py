@@ -370,6 +370,7 @@ def run_end_to_end(
     output_path: str | Path = DEFAULT_OUTPUT,
     save_storyboard_path: str | Path | None = None,
     pr: str | None = None,
+    title: str | None = None,
 ) -> Path:
     """Analyze Git commits or a GitHub PR, generate storyboard, synthesize TTS, and render video."""
     # Validate TTS and AI configuration upfront before running expensive steps.
@@ -389,12 +390,18 @@ def run_end_to_end(
         dest = Path(save_storyboard_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(storyboard_data, indent=2), encoding="utf-8")
+    first_intent = str((raw_model.get("groups") or [{}])[0].get("intent") or "").strip()
     target_label = raw_model.get("selected_range") or pr or revision or "Changes"
-    title = raw_model.get("title") or f"Changes: {target_label}"
+    resolved_title = (
+        (title or "").strip()
+        or str(raw_model.get("title") or "").strip()
+        or first_intent
+        or f"Changes: {target_label}"
+    )
     return render_storyboard_to_video(
         storyboard_data,
         output_path=output_path,
-        title=title,
+        title=resolved_title,
         tts_settings=tts_settings,
         evidence_map=extract_evidence_map(change_model),
     )
@@ -411,6 +418,10 @@ def main(argv: list[str] | None = None) -> int:
         "--output",
         default=DEFAULT_OUTPUT,
         help=f"output MP4 path (default: {DEFAULT_OUTPUT})",
+    )
+    parser.add_argument(
+        "--title",
+        help="override the video opening title",
     )
     parser.add_argument(
         "--storyboard",
@@ -430,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.storyboard:
             tts_settings = TTSSettings.from_env()
             sb_data = json.loads(Path(args.storyboard).read_text(encoding="utf-8"))
-            evidence_map: dict[str, dict[str, str]] | None = None
+            evidence_map: dict[str, dict[str, Any]] | None = None
             if args.change_model:
                 cm_data = json.loads(Path(args.change_model).read_text(encoding="utf-8"))
                 storyboard.validate_storyboard(sb_data, cm_data)
@@ -438,6 +449,7 @@ def main(argv: list[str] | None = None) -> int:
             out = render_storyboard_to_video(
                 sb_data,
                 output_path=args.output,
+                title=args.title or sb_data.get("title") or "Repository Change Walkthrough",
                 tts_settings=tts_settings,
                 evidence_map=evidence_map,
             )
@@ -450,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_path=args.output,
                 save_storyboard_path=args.save_storyboard,
                 pr=args.pr,
+                title=args.title,
             )
     except (
         TTSError,

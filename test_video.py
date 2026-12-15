@@ -285,6 +285,7 @@ class AdapterAndSubtitlesTests(unittest.TestCase):
             self.assertEqual(result, mp4_out)
             self.assertEqual(json.loads(sb_out.read_text(encoding="utf-8")), sb)
             self.assertEqual(mock_render.call_args.kwargs["evidence_map"]["e1"]["file"], "x.py")
+            self.assertEqual(mock_render.call_args.kwargs["title"], "Add feature")
 
 
 class EndToEndRenderTests(unittest.TestCase):
