@@ -1,0 +1,100 @@
+"""Generate and validate evidence-backed learning storyboards."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from typing import Any, Callable
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+VISUAL_TYPES = {"graphic", "chart", "semantic_map", "diagram"}
+LAYERS = {"overview", "intent", "architecture", "implementation"}
+
+
+class StoryboardValidationError(ValueError):
+    """Raised when generated storyboard content cannot be rendered safely."""
+
+
+@dataclass(frozen=True)
+class AISettings:
+    base_url: str
+    api_key: str
+    model: str
+
+    @classmethod
+    def from_env(cls) -> "AISettings":
+        missing = [key for key in ("AI_BASE_URL", "AI_API_KEY", "AI_MODEL") if not os.getenv(key)]
+        if missing:
+            raise ValueError("Set required AI settings: " + ", ".join(missing))
+        return cls(os.environ["AI_BASE_URL"], os.environ["AI_API_KEY"], os.environ["AI_MODEL"])
+
+
+def _request_role(settings: AISettings, role: str, payload: dict[str, Any]) -> dict[str, Any]:
+    request = Request(
+        settings.base_url.rstrip("/") + "/chat/completions",
+        data=json.dumps({"model": settings.model, "messages": [{"role": "system", "content": role}, {"role": "user", "content": json.dumps(payload)}]}).encode(),
+        headers={"Authorization": f"Bearer {settings.api_key}", "Content-Type": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=60) as response:
+            result = json.loads(response.read())
+    except (HTTPError, URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Storyboard AI request failed: {exc}") from exc
+    try:
+        return json.loads(result["choices"][0]["message"]["content"])
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("AI role returned invalid JSON; retry with a valid storyboard response") from exc
+
+
+def validate_storyboard(storyboard: dict[str, Any], change_model: dict[str, Any]) -> None:
+    """Validate required structure, progression, visuals, and evidence references."""
+    def require(condition: bool, message: str) -> None:
+        if not condition:
+            raise StoryboardValidationError(message)
+
+    require(isinstance(storyboard, dict), "Storyboard must be a JSON object")
+    require(isinstance(storyboard.get("opening_summary"), str) and storyboard["opening_summary"].strip(), "opening_summary must be non-empty text")
+    groups = change_model.get("intent_groups", [])
+    require(isinstance(groups, list) and groups, "Change model must contain intent_groups")
+    sections = storyboard.get("sections")
+    require(isinstance(sections, list) and len(sections) == len(groups), "sections must contain one section for each input intent group")
+    evidence_ids = {str(item.get("id")) for item in change_model.get("evidence", []) if isinstance(item, dict) and item.get("id") is not None}
+    evidence_ids.update(str(item.get("id")) for group in groups if isinstance(group, dict) for item in group.get("evidence", []) if isinstance(item, dict) and item.get("id") is not None)
+    layers_seen: list[int] = []
+    layer_order = {name: index for index, name in enumerate(("overview", "intent", "architecture", "implementation"))}
+    for section_index, section in enumerate(sections):
+        require(isinstance(section, dict), f"sections[{section_index}] must be an object")
+        require(isinstance(section.get("relevance"), str) and section["relevance"].strip(), f"sections[{section_index}].relevance must explain why the intent matters")
+        scenes = section.get("scenes")
+        require(isinstance(scenes, list) and scenes, f"sections[{section_index}].scenes must be a non-empty list")
+        for scene_index, scene in enumerate(scenes):
+            path = f"sections[{section_index}].scenes[{scene_index}]"
+            require(isinstance(scene, dict), f"{path} must be an object")
+            require(scene.get("visual", {}).get("type") in VISUAL_TYPES, f"{path}.visual.type must be one of {', '.join(sorted(VISUAL_TYPES))}")
+            require(isinstance(scene.get("visual", {}).get("description"), str) and scene["visual"]["description"].strip(), f"{path}.visual.description must specify deterministic rendering content")
+            require(isinstance(scene.get("narration"), str) and scene["narration"].strip(), f"{path}.narration must be non-empty text")
+            layer = scene.get("layer")
+            require(layer in LAYERS, f"{path}.layer must be one of {', '.join(sorted(LAYERS))}")
+            layers_seen.append(layer_order[layer])
+            refs = scene.get("evidence_ids")
+            require(isinstance(refs, list) and refs, f"{path}.evidence_ids must reference input evidence")
+            require(all(str(ref) in evidence_ids for ref in refs), f"{path}.evidence_ids contains unknown IDs; use evidence from the change model")
+    require(layers_seen and layers_seen == sorted(layers_seen), "Scenes must progress from high-level layers toward implementation")
+
+
+def create_storyboard(change_model: dict[str, Any], settings: AISettings | None = None, role_runner: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Run change explanation and instructional design roles, then validate."""
+    settings = settings or AISettings.from_env()
+    def run(role: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return role_runner(role, payload) if role_runner else _request_role(settings, role, payload)
+
+    analysis = run("Change explanation specialist: summarize each intent group using only supplied evidence; preserve evidence IDs.", {"change_model": change_model})
+    storyboard = run(
+        "Instructional designer: create JSON matching storyboard contract. Include opening_summary, one section per intent group with relevance and scenes; layers progress overview, intent, architecture, implementation. Each scene has layer, visual {type, description}, narration, evidence_ids. Supported visual types: graphic, chart, semantic_map, diagram. Cite only supplied evidence IDs; no invented facts.",
+        {"change_model": change_model, "change_explanation": analysis},
+    )
+    validate_storyboard(storyboard, change_model)
+    return storyboard
