@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .env
+.DS_Store
 out/
 renderer/node_modules/
 renderer/public/audio/
