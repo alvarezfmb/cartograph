@@ -238,9 +238,9 @@ def synthesize_speech(text: str, output_path: str | Path, settings: TTSSettings)
             if exc.code in (429, 503) and attempt < max_attempts - 1:
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 try:
-                    wait_sec = min(30.0, max(1.0, float(retry_after))) if retry_after else float(4 * (attempt + 1))
+                    wait_sec = min(60.0, max(1.0, float(retry_after))) if retry_after else float(8 * (attempt + 1))
                 except ValueError:
-                    wait_sec = float(4 * (attempt + 1))
+                    wait_sec = float(8 * (attempt + 1))
                 time.sleep(wait_sec)
                 continue
             detail = _redact_secret(detail, settings.api_key)
