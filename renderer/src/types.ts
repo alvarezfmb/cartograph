@@ -25,6 +25,11 @@ export interface RenderedSection {
   scenes: RenderedScene[];
 }
 
+export interface EvidenceRef {
+  file: string;
+  hunk?: string;
+}
+
 export interface ChangeVideoProps {
   title: string;
   opening: {
@@ -34,4 +39,5 @@ export interface ChangeVideoProps {
     subtitles: SubtitleCue[];
   };
   sections: RenderedSection[];
+  evidenceMap?: Record<string, EvidenceRef>;
 }

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -130,12 +131,36 @@ def _synthesize_and_time(
     return rel_audio_path, _seconds_to_frames(duration_sec)
 
 
+def extract_evidence_map(change_model: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Build an id -> {file, hunk} lookup map from a change model."""
+    mapping: dict[str, dict[str, str]] = {}
+    for item in change_model.get("evidence", []):
+        if isinstance(item, dict) and item.get("id") is not None:
+            mapping[str(item["id"])] = {
+                "file": str(item.get("file", "")),
+                "hunk": str(item.get("hunk", "")),
+            }
+    for group in change_model.get("intent_groups", []):
+        if isinstance(group, dict):
+            for item in group.get("evidence", []):
+                if isinstance(item, dict) and item.get("id") is not None:
+                    mapping.setdefault(
+                        str(item["id"]),
+                        {
+                            "file": str(item.get("file", "")),
+                            "hunk": str(item.get("hunk", "")),
+                        },
+                    )
+    return mapping
+
+
 def render_storyboard_to_video(
     storyboard_data: dict[str, Any],
     output_path: str | Path,
     title: str = "Repository Change Walkthrough",
     tts_settings: TTSSettings | None = None,
     synthesizer: Callable[[str, str | Path, TTSSettings], Path] = synthesize_speech,
+    evidence_map: dict[str, dict[str, str]] | None = None,
 ) -> Path:
     """Synthesize narration, generate subtitle timings, and render MP4 via Remotion."""
     if not (RENDERER_DIR / "node_modules").is_dir():
@@ -155,26 +180,31 @@ def render_storyboard_to_video(
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        opening_rel, opening_frames = _synthesize_and_time(
-            storyboard_data["opening_summary"],
-            (run_audio_rel / "opening.mp3").as_posix(),
-            public_audio_dir,
-            settings,
-            synthesizer,
-        )
+        tasks: list[tuple[str, str]] = [
+            (storyboard_data["opening_summary"], (run_audio_rel / "opening.mp3").as_posix()),
+        ]
+        for sec_idx, section in enumerate(storyboard_data["sections"]):
+            for scene_idx, scene in enumerate(section["scenes"]):
+                tasks.append((
+                    scene["narration"],
+                    (run_audio_rel / f"s{sec_idx}_c{scene_idx}.mp3").as_posix(),
+                ))
+
+        with ThreadPoolExecutor(max_workers=min(4, len(tasks))) as pool:
+            futures = [
+                pool.submit(_synthesize_and_time, text, rel_path, public_audio_dir, settings, synthesizer)
+                for text, rel_path in tasks
+            ]
+            results = [fut.result() for fut in futures]
+
+        opening_rel, opening_frames = results[0]
+        scene_results = iter(results[1:])
 
         rendered_sections: list[dict[str, Any]] = []
-        for sec_idx, section in enumerate(storyboard_data["sections"]):
+        for section in storyboard_data["sections"]:
             rendered_scenes: list[dict[str, Any]] = []
-            for scene_idx, scene in enumerate(section["scenes"]):
-                rel_path = (run_audio_rel / f"s{sec_idx}_c{scene_idx}.mp3").as_posix()
-                audio_rel, frames = _synthesize_and_time(
-                    scene["narration"],
-                    rel_path,
-                    public_audio_dir,
-                    settings,
-                    synthesizer,
-                )
+            for scene in section["scenes"]:
+                audio_rel, frames = next(scene_results)
                 rendered_scenes.append({
                     "layer": scene["layer"],
                     "visual": scene["visual"],
@@ -198,6 +228,7 @@ def render_storyboard_to_video(
                 "subtitles": build_subtitle_cues(storyboard_data["opening_summary"], opening_frames),
             },
             "sections": rendered_sections,
+            "evidenceMap": evidence_map or {},
         }
 
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -234,21 +265,27 @@ def run_end_to_end(
     revision: str,
     repo: str = ".",
     output_path: str | Path = DEFAULT_OUTPUT,
+    save_storyboard_path: str | Path | None = None,
 ) -> Path:
     """Analyze Git commits, generate storyboard, synthesize TTS, and render video."""
-    # Validate TTS configuration upfront before running AI analysis.
+    # Validate TTS and AI configuration upfront before running expensive steps.
     tts_settings = TTSSettings.from_env()
     ai_settings = storyboard.AISettings.from_env()
 
     raw_model = cartograph.analyze(os.path.abspath(repo), revision)
     change_model = adapt_change_model(raw_model)
     storyboard_data = storyboard.create_storyboard(change_model, settings=ai_settings)
+    if save_storyboard_path:
+        dest = Path(save_storyboard_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(storyboard_data, indent=2), encoding="utf-8")
     title = f"Changes: {raw_model.get('selected_range', revision)}"
     return render_storyboard_to_video(
         storyboard_data,
         output_path=output_path,
         title=title,
         tts_settings=tts_settings,
+        evidence_map=extract_evidence_map(change_model),
     )
 
 
@@ -271,24 +308,36 @@ def main(argv: list[str] | None = None) -> int:
         "--change-model",
         help="optional change model JSON path to validate against when using --storyboard",
     )
+    parser.add_argument(
+        "--save-storyboard",
+        help="optional path to save the generated storyboard JSON for reuse with --storyboard",
+    )
     args = parser.parse_args(argv)
 
     try:
         if args.storyboard:
             tts_settings = TTSSettings.from_env()
             sb_data = json.loads(Path(args.storyboard).read_text(encoding="utf-8"))
+            evidence_map: dict[str, dict[str, str]] | None = None
             if args.change_model:
                 cm_data = json.loads(Path(args.change_model).read_text(encoding="utf-8"))
                 storyboard.validate_storyboard(sb_data, cm_data)
+                evidence_map = extract_evidence_map(cm_data)
             out = render_storyboard_to_video(
                 sb_data,
                 output_path=args.output,
                 tts_settings=tts_settings,
+                evidence_map=evidence_map,
             )
         else:
             if not args.revision:
                 parser.error("revision is required unless --storyboard is provided")
-            out = run_end_to_end(args.revision, repo=args.repo, output_path=args.output)
+            out = run_end_to_end(
+                args.revision,
+                repo=args.repo,
+                output_path=args.output,
+                save_storyboard_path=args.save_storyboard,
+            )
     except (
         TTSError,
         VideoRenderError,

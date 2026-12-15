@@ -1,7 +1,7 @@
 import React from "react";
 import { AbsoluteFill, Audio, Sequence, staticFile } from "remotion";
 import { Subtitles } from "./Subtitles";
-import type { ChangeVideoProps, RenderedScene } from "./types";
+import type { ChangeVideoProps, EvidenceRef, RenderedScene } from "./types";
 import { SceneVisual } from "./Visuals";
 
 const LAYER_COLORS: Record<string, string> = {
@@ -29,7 +29,7 @@ const OpeningSlide: React.FC<{
       gap: 24,
     }}
   >
-    <Audio src={staticFile(audioFile)} />
+    {audioFile ? <Audio src={staticFile(audioFile)} /> : null}
     <div
       style={{
         display: "inline-flex",
@@ -56,7 +56,8 @@ const OpeningSlide: React.FC<{
 const SceneSlide: React.FC<{
   relevance: string;
   scene: RenderedScene;
-}> = ({ relevance, scene }) => {
+  evidenceMap?: Record<string, EvidenceRef>;
+}> = ({ relevance, scene, evidenceMap }) => {
   const badgeColor = LAYER_COLORS[scene.layer] ?? "#38BDF8";
 
   return (
@@ -71,7 +72,7 @@ const SceneSlide: React.FC<{
         gap: 20,
       }}
     >
-      <Audio src={staticFile(scene.audioFile)} />
+      {scene.audioFile ? <Audio src={staticFile(scene.audioFile)} /> : null}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 20 }}>
         <div style={{ fontSize: 22, fontWeight: 700, color: "#E2E8F0", flex: 1 }}>{relevance}</div>
         <div
@@ -114,22 +115,26 @@ const SceneSlide: React.FC<{
         <span style={{ fontSize: 13, color: "#64748B", fontWeight: 600, textTransform: "uppercase" }}>
           Evidence:
         </span>
-        {scene.evidence_ids.map((id) => (
-          <span
-            key={id}
-            style={{
-              fontSize: 13,
-              color: "#94A3B8",
-              backgroundColor: "rgba(30, 41, 59, 0.9)",
-              border: "1px solid rgba(148, 163, 184, 0.2)",
-              padding: "3px 10px",
-              borderRadius: 6,
-              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-            }}
-          >
-            {id}
-          </span>
-        ))}
+        {scene.evidence_ids.map((id) => {
+          const info = evidenceMap?.[id];
+          const label = info?.file ? `${info.file} (${id})` : id;
+          return (
+            <span
+              key={id}
+              style={{
+                fontSize: 13,
+                color: "#94A3B8",
+                backgroundColor: "rgba(30, 41, 59, 0.9)",
+                border: "1px solid rgba(148, 163, 184, 0.2)",
+                padding: "3px 10px",
+                borderRadius: 6,
+                fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+              }}
+            >
+              {label}
+            </span>
+          );
+        })}
       </div>
 
       <Subtitles cues={scene.subtitles} />
@@ -137,7 +142,7 @@ const SceneSlide: React.FC<{
   );
 };
 
-export const ChangeVideo: React.FC<ChangeVideoProps> = ({ title, opening, sections }) => {
+export const ChangeVideo: React.FC<ChangeVideoProps> = ({ title, opening, sections, evidenceMap }) => {
   let offset = 0;
   const openingFrom = offset;
   offset += opening.durationInFrames;
@@ -167,7 +172,7 @@ export const ChangeVideo: React.FC<ChangeVideoProps> = ({ title, opening, sectio
       </Sequence>
       {sceneEntries.map((entry, idx) => (
         <Sequence key={idx} from={entry.from} durationInFrames={entry.duration}>
-          <SceneSlide relevance={entry.relevance} scene={entry.scene} />
+          <SceneSlide relevance={entry.relevance} scene={entry.scene} evidenceMap={evidenceMap} />
         </Sequence>
       ))}
     </AbsoluteFill>

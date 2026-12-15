@@ -56,10 +56,13 @@ class TTSSettings:
 
     @classmethod
     def from_env(cls) -> "TTSSettings":
-        api_key = os.environ.get("TTS_API_KEY", "").strip()
+        api_key = (
+            os.environ.get("TTS_API_KEY", "").strip()
+            or os.environ.get("OPENAI_API_KEY", "").strip()
+        )
         if not api_key:
             raise TTSError(
-                "Missing TTS_API_KEY. Set TTS_API_KEY in your environment to enable voice-over synthesis."
+                "Missing TTS_API_KEY. Set TTS_API_KEY (or OPENAI_API_KEY) in your environment to enable voice-over synthesis."
             )
         api_url = os.environ.get("TTS_API_URL", DEFAULT_TTS_API_URL).strip() or DEFAULT_TTS_API_URL
         model = os.environ.get("TTS_MODEL", DEFAULT_TTS_MODEL).strip() or DEFAULT_TTS_MODEL

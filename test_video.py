@@ -8,11 +8,14 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 import io
 
+import cartograph
 from render_video import (
     adapt_change_model,
     build_subtitle_cues,
+    extract_evidence_map,
     main as render_cli_main,
     render_storyboard_to_video,
+    run_end_to_end,
 )
 from storyboard import validate_storyboard
 from tts import TTSError, TTSSettings, synthesize_speech
@@ -137,6 +140,55 @@ class AdapterAndSubtitlesTests(unittest.TestCase):
         for prev, nxt in zip(cues, cues[1:]):
             self.assertEqual(prev["endFrame"], nxt["startFrame"])
 
+    def test_extract_evidence_map_resolves_files(self):
+        cm = {
+            "intent_groups": [{"id": "g1", "evidence": [{"id": "e1", "file": "app.py", "hunk": "@@ -1,2 +1,3 @@"}]}],
+            "evidence": [{"id": "e1", "file": "app.py", "hunk": "@@ -1,2 +1,3 @@"}],
+        }
+        self.assertEqual(extract_evidence_map(cm)["e1"]["file"], "app.py")
+
+    def test_prepare_evidence_skips_lockfiles_and_truncates_large_hunks(self):
+        evidence = [
+            {"file": "renderer/package-lock.json", "hunks": [{"header": "@@ -1,100 +1,100 @@", "diff": ["+line"] * 50}]},
+            {"file": "src/main.py", "hunks": [{"header": "@@ -10,5 +10,95 @@", "diff": [f"+x{i}" for i in range(150)]}]},
+        ]
+        prepared = cartograph.prepare_evidence(evidence)
+        self.assertEqual([item["file"] for item in prepared], ["src/main.py"])
+        self.assertEqual(prepared[0]["hunks"][0]["header"], "@@ -10,5 +10,95 @@")
+        self.assertLess(len(prepared[0]["hunks"][0]["diff"]), 150)
+
+    def test_tts_settings_falls_back_to_openai_api_key(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-shared"}, clear=True):
+            settings = TTSSettings.from_env()
+        self.assertEqual(settings.api_key, "sk-shared")
+
+    def test_run_end_to_end_saves_storyboard_json(self):
+        raw = {
+            "selected_range": "HEAD",
+            "commits": ["abc123"],
+            "groups": [{
+                "intent": "Add feature",
+                "purpose": "Explain feature",
+                "likely_impact": "Better UX",
+                "claims": [{"claim": "Adds x", "evidence": [{"file": "x.py", "hunk": "@@ -1 +1 @@"}]}],
+            }],
+        }
+        sb = {
+            "opening_summary": "Summary.",
+            "sections": [{"relevance": "Relevant.", "scenes": [{"layer": "overview", "visual": {"type": "diagram", "description": "A -> B"}, "narration": "Explains.", "evidence_ids": ["e1"]}]}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            sb_out = Path(tmp) / "saved.json"
+            mp4_out = Path(tmp) / "out.mp4"
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}, clear=True), \
+                 patch("cartograph.analyze", return_value=raw), \
+                 patch("storyboard.create_storyboard", return_value=sb), \
+                 patch("render_video.render_storyboard_to_video", return_value=mp4_out) as mock_render:
+                result = run_end_to_end("HEAD", output_path=mp4_out, save_storyboard_path=sb_out)
+            self.assertEqual(result, mp4_out)
+            self.assertEqual(json.loads(sb_out.read_text(encoding="utf-8")), sb)
+            self.assertEqual(mock_render.call_args.kwargs["evidence_map"]["e1"]["file"], "x.py")
+
 
 class EndToEndRenderTests(unittest.TestCase):
     def test_renders_playable_mp4_with_all_visual_types(self):
@@ -196,6 +248,7 @@ class EndToEndRenderTests(unittest.TestCase):
                 title="Test Commit Walkthrough",
                 tts_settings=settings,
                 synthesizer=_generate_dummy_mp3,
+                evidence_map={"e1": {"file": "render_video.py", "hunk": "@@ -1,10 +1,20 @@"}},
             )
             self.assertTrue(result_path.is_file())
             self.assertGreater(result_path.stat().st_size, 1000)

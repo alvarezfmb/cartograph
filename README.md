@@ -65,24 +65,16 @@ cd ..
 
 ### AI & TTS Configuration
 
-Keep all credentials in environment variables outside source control:
+Keep all credentials in environment variables outside source control. You can either set a single `OPENAI_API_KEY` for all three stages or override each stage individually:
 
 ```sh
-# Change analysis (cartograph.py)
-export CARTOGRAPH_API_KEY=...
-# Optional: CARTOGRAPH_API_URL, CARTOGRAPH_MODEL
+# Shared default for analysis, storyboard, and TTS:
+export OPENAI_API_KEY=...
 
-# Storyboard generation (storyboard.py)
-export AI_BASE_URL=https://api.openai.com/v1
-export AI_API_KEY=...
-export AI_MODEL=gpt-4o-mini
-
-# Voice-over synthesis (tts.py)
-export TTS_API_KEY=...
-# Optional (OpenAI-compatible defaults):
-# export TTS_API_URL=https://api.openai.com/v1/audio/speech
-# export TTS_MODEL=tts-1
-# export TTS_VOICE=alloy
+# Optional stage-specific overrides:
+# export CARTOGRAPH_API_KEY=... CARTOGRAPH_API_URL=... CARTOGRAPH_MODEL=gpt-4o-mini
+# export AI_API_KEY=... AI_BASE_URL=https://api.openai.com/v1 AI_MODEL=gpt-4o-mini
+# export TTS_API_KEY=... TTS_API_URL=https://api.openai.com/v1/audio/speech TTS_MODEL=tts-1 TTS_VOICE=alloy
 ```
 
 Missing or invalid TTS configuration fails immediately with an actionable error, and credentials are never written to logs or output artifacts.
@@ -105,10 +97,11 @@ python3 render_video.py main..feature
 python3 render_video.py main...feature --repo /path/to/checkout --output out/range.mp4
 ```
 
-Render directly from an existing storyboard JSON:
+Render directly from an existing storyboard JSON (or save one during an end-to-end run with `--save-storyboard`):
 
 ```sh
-python3 render_video.py --storyboard storyboard.json --output out/storyboard.mp4
+python3 render_video.py HEAD --save-storyboard out/storyboard.json
+python3 render_video.py --storyboard out/storyboard.json --output out/storyboard.mp4
 ```
 
 Run all unit and end-to-end rendering tests:
