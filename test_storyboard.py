@@ -57,6 +57,13 @@ class StoryboardValidationTests(unittest.TestCase):
         self.assertEqual(_strip_code_fences('```json\n{"a": 1}\n```'), '{"a": 1}')
         self.assertEqual(_strip_code_fences('{"a": 1}'), '{"a": 1}')
 
+    def test_ai_settings_defaults_to_gemini_with_gemini_api_key(self):
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "gm-test"}, clear=True):
+            settings = AISettings.from_env()
+        self.assertEqual(settings.api_key, "gm-test")
+        self.assertIn("generativelanguage.googleapis.com", settings.base_url)
+        self.assertIn("gemini", settings.model)
+
     def test_ai_settings_falls_back_to_openai_api_key_and_defaults(self):
         with patch.dict("os.environ", {"OPENAI_API_KEY": "sk-test"}, clear=True):
             settings = AISettings.from_env()

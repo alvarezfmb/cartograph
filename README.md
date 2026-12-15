@@ -65,16 +65,16 @@ cd ..
 
 ### AI & TTS Configuration
 
-Keep all credentials in environment variables outside source control. You can either set a single `OPENAI_API_KEY` for all three stages or override each stage individually:
+Keep all credentials in environment variables outside source control. By default, Cartograph uses **Google Gemini APIs for all three stages** (`gemini-3.8-flash` for analysis/storyboarding and `gemini-3.8-flash-lite-tts` with voice `Kore` for voice-over synthesis) using a single `GEMINI_API_KEY` from Google AI Studio:
 
 ```sh
-# Shared default for analysis, storyboard, and TTS:
-export OPENAI_API_KEY=...
+# Shared Gemini API key for analysis, storyboard, and TTS:
+export GEMINI_API_KEY=...
 
-# Optional stage-specific overrides:
-# export CARTOGRAPH_API_KEY=... CARTOGRAPH_API_URL=... CARTOGRAPH_MODEL=gpt-4o-mini
-# export AI_API_KEY=... AI_BASE_URL=https://api.openai.com/v1 AI_MODEL=gpt-4o-mini
-# export TTS_API_KEY=... TTS_API_URL=https://api.openai.com/v1/audio/speech TTS_MODEL=tts-1 TTS_VOICE=alloy
+# Optional stage-specific overrides (Gemini or OpenAI-compatible):
+# export CARTOGRAPH_API_KEY=... CARTOGRAPH_API_URL=... CARTOGRAPH_MODEL=gemini-3.8-flash
+# export AI_API_KEY=... AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai AI_MODEL=gemini-3.8-flash
+# export TTS_API_KEY=... TTS_API_URL=... TTS_MODEL=gemini-3.8-flash-lite-tts TTS_VOICE=Kore
 ```
 
 Missing or invalid TTS configuration fails immediately with an actionable error, and credentials are never written to logs or output artifacts.
@@ -82,6 +82,13 @@ Missing or invalid TTS configuration fails immediately with an actionable error,
 ### End-to-End Examples
 
 By default, the rendered video is written to `out/cartograph-video.mp4` (override with `--output`).
+
+GitHub Pull Request (via `gh` CLI):
+
+```sh
+python3 render_video.py https://github.com/owner/repo/pull/123 --output out/pr-123.mp4
+python3 render_video.py --pr 123 --repo /path/to/checkout --output out/pr-123.mp4
+```
 
 Single commit:
 

@@ -1,12 +1,14 @@
+import base64
+import io
 import json
 import os
 import subprocess
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
-import io
 
 import cartograph
 from render_video import (
@@ -161,6 +163,71 @@ class AdapterAndSubtitlesTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-shared"}, clear=True):
             settings = TTSSettings.from_env()
         self.assertEqual(settings.api_key, "sk-shared")
+        self.assertFalse(settings.is_gemini)
+
+    def test_tts_settings_defaults_to_gemini_with_gemini_api_key(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gm-shared"}, clear=True):
+            settings = TTSSettings.from_env()
+        self.assertEqual(settings.api_key, "gm-shared")
+        self.assertTrue(settings.is_gemini)
+        self.assertIn("generativelanguage.googleapis.com", settings.resolved_url)
+        self.assertIn("gemini", settings.model)
+
+    def test_gemini_tts_writes_wav_from_pcm_or_wav_inline_data(self):
+        class _FakeResp:
+            def __init__(self, body: bytes):
+                self._body = body
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return self._body
+
+        pcm = b"\x00\x00" * 2400
+        payload = json.dumps({
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "inlineData": {
+                            "mimeType": "audio/L16;rate=24000",
+                            "data": base64.b64encode(pcm).decode("ascii"),
+                        }
+                    }]
+                }
+            }]
+        }).encode("utf-8")
+
+        settings = TTSSettings(api_key="gm-secret")
+        captured_headers: dict[str, str] = {}
+
+        def _fake_urlopen(req, timeout=90):
+            captured_headers.update({k.lower(): v for k, v in req.header_items()})
+            return _FakeResp(payload)
+
+        with patch("tts.urlopen", side_effect=_fake_urlopen):
+            with tempfile.TemporaryDirectory() as tmp:
+                out_wav = synthesize_speech("Hello Gemini TTS.", Path(tmp) / "out.wav", settings)
+                self.assertEqual(captured_headers.get("x-goog-api-key"), "gm-secret")
+                with wave.open(str(out_wav), "rb") as wf:
+                    self.assertEqual(wf.getframerate(), 24000)
+                    self.assertEqual(wf.getnchannels(), 1)
+
+    def test_parse_diff_evidence_and_pr_url_detection(self):
+        self.assertTrue(cartograph.is_pr_url("https://github.com/alvarezfmb/cartograph/pull/2"))
+        self.assertFalse(cartograph.is_pr_url("HEAD~1..HEAD"))
+        diff = (
+            "diff --git a/foo.py b/foo.py\n"
+            "index 111..222 100644\n"
+            "--- a/foo.py\n"
+            "+++ b/foo.py\n"
+            "@@ -1,2 +1,3 @@\n"
+            " a = 1\n"
+            "+b = 2\n"
+        )
+        ev = cartograph.parse_diff_evidence(diff)
+        self.assertEqual(ev[0]["file"], "foo.py")
+        self.assertEqual(ev[0]["hunks"][0]["header"], "@@ -1,2 +1,3 @@")
 
     def test_run_end_to_end_saves_storyboard_json(self):
         raw = {

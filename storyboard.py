@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
@@ -18,8 +19,13 @@ class StoryboardValidationError(ValueError):
     """Raised when generated storyboard content cannot be rendered safely."""
 
 
-DEFAULT_AI_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_AI_MODEL = "gpt-4o-mini"
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+
+DEFAULT_AI_BASE_URL = DEFAULT_GEMINI_BASE_URL
+DEFAULT_AI_MODEL = DEFAULT_GEMINI_MODEL
 
 
 @dataclass(frozen=True)
@@ -30,15 +36,26 @@ class AISettings:
 
     @classmethod
     def from_env(cls) -> "AISettings":
-        api_key = (
-            os.getenv("AI_API_KEY", "").strip()
-            or os.getenv("CARTOGRAPH_API_KEY", "").strip()
-            or os.getenv("OPENAI_API_KEY", "").strip()
-        )
+        ai_key = os.getenv("AI_API_KEY", "").strip()
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        cartograph_key = os.getenv("CARTOGRAPH_API_KEY", "").strip()
+        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        api_key = ai_key or gemini_key or cartograph_key or openai_key
         if not api_key:
-            raise ValueError("Set AI_API_KEY (or CARTOGRAPH_API_KEY / OPENAI_API_KEY)")
-        base_url = os.getenv("AI_BASE_URL", "").strip() or DEFAULT_AI_BASE_URL
-        model = os.getenv("AI_MODEL", "").strip() or DEFAULT_AI_MODEL
+            raise ValueError("Set GEMINI_API_KEY (or AI_API_KEY / CARTOGRAPH_API_KEY / OPENAI_API_KEY)")
+
+        explicit_url = os.getenv("AI_BASE_URL", "").strip()
+        explicit_model = os.getenv("AI_MODEL", "").strip()
+        if explicit_url:
+            base_url = explicit_url
+            default_model = DEFAULT_GEMINI_MODEL if "generativelanguage.googleapis.com" in base_url else DEFAULT_OPENAI_MODEL
+            model = explicit_model or default_model
+        elif not ai_key and not gemini_key and not cartograph_key and openai_key:
+            base_url = DEFAULT_OPENAI_BASE_URL
+            model = explicit_model or DEFAULT_OPENAI_MODEL
+        else:
+            base_url = DEFAULT_GEMINI_BASE_URL
+            model = explicit_model or DEFAULT_GEMINI_MODEL
         return cls(base_url, api_key, model)
 
 
@@ -49,6 +66,15 @@ def _strip_code_fences(text: str) -> str:
         if len(lines) >= 2 and lines[-1].strip() == "```":
             return "\n".join(lines[1:-1]).strip()
     return cleaned
+
+
+def _parse_json_lenient(text: str) -> dict[str, Any]:
+    cleaned = _strip_code_fences(text)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        fixed = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+        return json.loads(fixed)
 
 
 def _request_role(settings: AISettings, role: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -76,7 +102,7 @@ def _request_role(settings: AISettings, role: str, payload: dict[str, Any]) -> d
         raise RuntimeError(f"Storyboard AI request failed: {exc}") from exc
     try:
         content = result["choices"][0]["message"]["content"]
-        return json.loads(_strip_code_fences(content))
+        return _parse_json_lenient(content)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         raise RuntimeError("AI role returned invalid JSON; retry with a valid storyboard response") from exc
 
@@ -124,9 +150,17 @@ def create_storyboard(change_model: dict[str, Any], settings: AISettings | None 
         return role_runner(role, payload) if role_runner else _request_role(settings, role, payload)
 
     analysis = run("Change explanation specialist: summarize each intent group using only supplied evidence; preserve evidence IDs. Return JSON.", {"change_model": change_model})
-    storyboard = run(
-        "Instructional designer: return JSON matching storyboard contract. Include opening_summary and sections (exact count matching input intent_groups). Each section has relevance and scenes; within each section, layers progress overview, intent, architecture, implementation. Each scene has layer, visual {type, description}, narration, evidence_ids. Supported visual types: graphic, chart, semantic_map, diagram (use 'Step A -> Step B -> Step C' for diagrams and 'Label: Value' pairs for charts). Cite only supplied evidence IDs; no invented facts.",
-        {"change_model": change_model, "change_explanation": analysis},
+    designer_role = (
+        "Instructional designer: return JSON matching storyboard contract. Include opening_summary and sections (exact count matching input intent_groups). Each section has relevance and scenes; within each section, layers progress overview, intent, architecture, implementation. Each scene has layer, visual {type, description}, narration, evidence_ids. Supported visual types: graphic, chart, semantic_map, diagram (use 'Step A -> Step B -> Step C' for diagrams and 'Label: Value' pairs for charts). Cite only supplied evidence IDs; no invented facts."
     )
-    validate_storyboard(storyboard, change_model)
+    payload: dict[str, Any] = {"change_model": change_model, "change_explanation": analysis}
+    for attempt in range(2):
+        storyboard = run(designer_role, payload)
+        try:
+            validate_storyboard(storyboard, change_model)
+            return storyboard
+        except StoryboardValidationError as exc:
+            if attempt == 1:
+                raise
+            payload = {**payload, "previous_validation_error": str(exc)}
     return storyboard

@@ -180,17 +180,19 @@ def render_storyboard_to_video(
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
     try:
+        audio_ext = "wav" if settings.is_gemini else "mp3"
         tasks: list[tuple[str, str]] = [
-            (storyboard_data["opening_summary"], (run_audio_rel / "opening.mp3").as_posix()),
+            (storyboard_data["opening_summary"], (run_audio_rel / f"opening.{audio_ext}").as_posix()),
         ]
         for sec_idx, section in enumerate(storyboard_data["sections"]):
             for scene_idx, scene in enumerate(section["scenes"]):
                 tasks.append((
                     scene["narration"],
-                    (run_audio_rel / f"s{sec_idx}_c{scene_idx}.mp3").as_posix(),
+                    (run_audio_rel / f"s{sec_idx}_c{scene_idx}.{audio_ext}").as_posix(),
                 ))
 
-        with ThreadPoolExecutor(max_workers=min(4, len(tasks))) as pool:
+        worker_cap = 2 if settings.is_gemini else 4
+        with ThreadPoolExecutor(max_workers=min(worker_cap, len(tasks))) as pool:
             futures = [
                 pool.submit(_synthesize_and_time, text, rel_path, public_audio_dir, settings, synthesizer)
                 for text, rel_path in tasks
@@ -262,24 +264,32 @@ def render_storyboard_to_video(
 
 
 def run_end_to_end(
-    revision: str,
+    revision: str | None = None,
     repo: str = ".",
     output_path: str | Path = DEFAULT_OUTPUT,
     save_storyboard_path: str | Path | None = None,
+    pr: str | None = None,
 ) -> Path:
-    """Analyze Git commits, generate storyboard, synthesize TTS, and render video."""
+    """Analyze Git commits or a GitHub PR, generate storyboard, synthesize TTS, and render video."""
     # Validate TTS and AI configuration upfront before running expensive steps.
     tts_settings = TTSSettings.from_env()
     ai_settings = storyboard.AISettings.from_env()
 
-    raw_model = cartograph.analyze(os.path.abspath(repo), revision)
+    if pr:
+        raw_model = cartograph.analyze_pr(pr, repo=os.path.abspath(repo))
+    elif revision:
+        raw_model = cartograph.analyze(os.path.abspath(repo), revision)
+    else:
+        raise ValueError("Provide a Git revision/PR URL or --pr.")
+
     change_model = adapt_change_model(raw_model)
     storyboard_data = storyboard.create_storyboard(change_model, settings=ai_settings)
     if save_storyboard_path:
         dest = Path(save_storyboard_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(storyboard_data, indent=2), encoding="utf-8")
-    title = f"Changes: {raw_model.get('selected_range', revision)}"
+    target_label = raw_model.get("selected_range") or pr or revision or "Changes"
+    title = raw_model.get("title") or f"Changes: {target_label}"
     return render_storyboard_to_video(
         storyboard_data,
         output_path=output_path,
@@ -291,9 +301,10 @@ def run_end_to_end(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Render a narrated, subtitled change video from a Git revision or storyboard JSON."
+        description="Render a narrated, subtitled change video from a Git revision, GitHub PR, or storyboard JSON."
     )
-    parser.add_argument("revision", nargs="?", help="commit SHA, A..B, or A...B")
+    parser.add_argument("revision", nargs="?", help="commit SHA, A..B, A...B, or GitHub PR URL")
+    parser.add_argument("--pr", help="GitHub PR number or URL (fetched via gh CLI)")
     parser.add_argument("--repo", default=".", help="local Git repository (default: current directory)")
     parser.add_argument(
         "--output",
@@ -330,13 +341,14 @@ def main(argv: list[str] | None = None) -> int:
                 evidence_map=evidence_map,
             )
         else:
-            if not args.revision:
-                parser.error("revision is required unless --storyboard is provided")
+            if not args.revision and not args.pr:
+                parser.error("revision or --pr is required unless --storyboard is provided")
             out = run_end_to_end(
-                args.revision,
+                revision=args.revision,
                 repo=args.repo,
                 output_path=args.output,
                 save_storyboard_path=args.save_storyboard,
+                pr=args.pr,
             )
     except (
         TTSError,

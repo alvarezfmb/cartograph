@@ -47,7 +47,18 @@ const OpeningSlide: React.FC<{
     >
       Cartograph Change Explanation
     </div>
-    <h1 style={{ margin: 0, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: "#FFFFFF" }}>{title}</h1>
+    <h1
+      style={{
+        margin: 0,
+        fontSize: title.length > 52 ? 36 : 48,
+        lineHeight: 1.18,
+        fontWeight: 800,
+        color: "#FFFFFF",
+        overflowWrap: "anywhere",
+      }}
+    >
+      {title}
+    </h1>
     <p style={{ margin: 0, fontSize: 26, lineHeight: 1.45, color: "#CBD5E1", maxWidth: 1020 }}>{summary}</p>
     <Subtitles cues={subtitles} />
   </AbsoluteFill>
@@ -115,7 +126,7 @@ const SceneSlide: React.FC<{
         <span style={{ fontSize: 13, color: "#64748B", fontWeight: 600, textTransform: "uppercase" }}>
           Evidence:
         </span>
-        {scene.evidence_ids.map((id) => {
+        {scene.evidence_ids.slice(0, 3).map((id) => {
           const info = evidenceMap?.[id];
           const label = info?.file ? `${info.file} (${id})` : id;
           return (
@@ -129,12 +140,28 @@ const SceneSlide: React.FC<{
                 padding: "3px 10px",
                 borderRadius: 6,
                 fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                maxWidth: 340,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
               }}
             >
               {label}
             </span>
           );
         })}
+        {scene.evidence_ids.length > 3 ? (
+          <span
+            style={{
+              fontSize: 13,
+              color: "#64748B",
+              padding: "3px 6px",
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+            }}
+          >
+            +{scene.evidence_ids.length - 3} more
+          </span>
+        ) : null}
       </div>
 
       <Subtitles cues={scene.subtitles} />
