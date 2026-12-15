@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+out/
+renderer/node_modules/
+renderer/public/audio/
+*.mp4

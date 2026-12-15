@@ -47,3 +47,72 @@ Call `create_storyboard(change_model)`. The model must contain `intent_groups` (
 Scenes must progress through abstraction layers in ascending order, provide specific visual descriptions and narration, and cite known evidence IDs. `validate_storyboard` raises `StoryboardValidationError` with the failing field and correction guidance. `AISettings` and an optional `role_runner` can be passed to `create_storyboard` for configured services and deterministic integration tests.
 
 Run focused validation with `python -m unittest test_storyboard`.
+
+## Video Rendering (End-to-End Local PoC)
+
+`render_video.py` turns a Git commit or commit range (or a pre-generated storyboard JSON) into a narrated, subtitled MP4 video using Remotion and a configurable AI text-to-speech (TTS) service.
+
+### Setup
+
+1. Ensure Python 3.9+, Git, Node.js, and `ffmpeg` / `ffprobe` are installed.
+2. Install the Remotion renderer dependencies:
+
+```sh
+cd renderer
+npm install
+cd ..
+```
+
+### AI & TTS Configuration
+
+Keep all credentials in environment variables outside source control:
+
+```sh
+# Change analysis (cartograph.py)
+export CARTOGRAPH_API_KEY=...
+# Optional: CARTOGRAPH_API_URL, CARTOGRAPH_MODEL
+
+# Storyboard generation (storyboard.py)
+export AI_BASE_URL=https://api.openai.com/v1
+export AI_API_KEY=...
+export AI_MODEL=gpt-4o-mini
+
+# Voice-over synthesis (tts.py)
+export TTS_API_KEY=...
+# Optional (OpenAI-compatible defaults):
+# export TTS_API_URL=https://api.openai.com/v1/audio/speech
+# export TTS_MODEL=tts-1
+# export TTS_VOICE=alloy
+```
+
+Missing or invalid TTS configuration fails immediately with an actionable error, and credentials are never written to logs or output artifacts.
+
+### End-to-End Examples
+
+By default, the rendered video is written to `out/cartograph-video.mp4` (override with `--output`).
+
+Single commit:
+
+```sh
+python3 render_video.py HEAD
+python3 render_video.py <commit-sha> --repo /path/to/checkout --output out/commit.mp4
+```
+
+Commit range:
+
+```sh
+python3 render_video.py main..feature
+python3 render_video.py main...feature --repo /path/to/checkout --output out/range.mp4
+```
+
+Render directly from an existing storyboard JSON:
+
+```sh
+python3 render_video.py --storyboard storyboard.json --output out/storyboard.mp4
+```
+
+Run all unit and end-to-end rendering tests:
+
+```sh
+python3 -m unittest test_storyboard test_video
+```
