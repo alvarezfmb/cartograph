@@ -1,11 +1,22 @@
 import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
-import type { VisualType } from "./types";
+import type { CodeBlock, CodeLine, EvidenceRef, SceneVisualData } from "./types";
 
 interface VisualProps {
-  type: VisualType;
-  description: string;
+  visual: SceneVisualData;
   evidenceIds: string[];
+  evidenceMap?: Record<string, EvidenceRef>;
+}
+
+function splitArrowSteps(description: string, maxItems = 4): string[] {
+  const arrowParts = description
+    .split(/(?:\s*->\s*|\s*→\s*|[;\n]+)/)
+    .map((s) => s.trim().replace(/\.$/, ""))
+    .filter((s) => s.length > 1);
+  if (arrowParts.length >= 2) {
+    return arrowParts.slice(0, maxItems);
+  }
+  return splitPhrases(description, maxItems);
 }
 
 function splitPhrases(description: string, maxItems = 5): string[] {
@@ -24,27 +35,81 @@ function truncateLabel(text: string, maxLen = 34): string {
   return text.slice(0, maxLen - 1).trimEnd() + "…";
 }
 
-function extractMetrics(description: string): Array<{ label: string; value: number }> {
-  const matches = [...description.matchAll(/([A-Za-z][A-Za-z0-9 _/-]{1,24})\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%?/g)];
-  if (matches.length >= 2) {
-    const raw = matches.slice(0, 5).map((m) => ({
-      label: truncateLabel(m[1].trim(), 22),
-      value: Math.max(1, Number(m[2])),
-    }));
-    const maxVal = Math.max(...raw.map((r) => r.value), 1);
-    return raw.map((r) => ({ label: r.label, value: Math.round((r.value / maxVal) * 100) }));
+function resolveCenterLabel(
+  visual: SceneVisualData,
+  evidenceIds: string[],
+  evidenceMap?: Record<string, EvidenceRef>,
+): string {
+  if (visual.center && visual.center.trim()) {
+    return truncateLabel(visual.center.trim(), 24);
   }
-  const phrases = splitPhrases(description, 4);
-  return phrases.map((phrase, idx) => ({
-    label: truncateLabel(phrase, 24),
-    value: Math.max(35, 92 - idx * 14),
-  }));
+  const files: string[] = [];
+  for (const id of evidenceIds) {
+    const f = evidenceMap?.[id]?.file;
+    const base = f ? f.split("/").pop() || f : "";
+    if (base && !files.includes(base)) {
+      files.push(base);
+    }
+  }
+  if (files.length === 1) return truncateLabel(files[0], 24);
+  if (files.length >= 2) return truncateLabel(`${files[0]} + ${files.length - 1}`, 24);
+  return "Core Architecture";
 }
 
-const GraphicVisual: React.FC<{ description: string }> = ({ description }) => {
+function extractMetrics(
+  description: string,
+  explicitMetrics?: Array<{ label: string; value: number }>,
+): { isNumeric: boolean; bars: Array<{ label: string; value: number; raw?: number }> } {
+  if (explicitMetrics && explicitMetrics.length >= 2) {
+    const raw = explicitMetrics.slice(0, 5).map((m) => ({
+      label: truncateLabel(String(m.label).trim(), 26),
+      raw: Math.max(0, Number(m.value) || 0),
+    }));
+    const maxVal = Math.max(...raw.map((r) => r.raw), 1);
+    return {
+      isNumeric: true,
+      bars: raw.map((r) => ({
+        label: r.label,
+        raw: r.raw,
+        value: Math.max(8, Math.round((r.raw / maxVal) * 100)),
+      })),
+    };
+  }
+
+  const matches = [...description.matchAll(/([A-Za-z][A-Za-z0-9 _/-]{1,28})\s*[:=]\s*(\d+(?:\.\d+)?)/g)];
+  if (matches.length >= 2) {
+    const raw = matches.slice(0, 5).map((m) => ({
+      label: truncateLabel(m[1].trim(), 26),
+      raw: Math.max(0, Number(m[2])),
+    }));
+    const maxVal = Math.max(...raw.map((r) => r.raw), 1);
+    return {
+      isNumeric: true,
+      bars: raw.map((r) => ({
+        label: r.label,
+        raw: r.raw,
+        value: Math.max(8, Math.round((r.raw / maxVal) * 100)),
+      })),
+    };
+  }
+
+  const phrases = splitPhrases(description, 4);
+  return {
+    isNumeric: false,
+    bars: phrases.map((phrase) => ({
+      label: truncateLabel(phrase, 68),
+      value: 100,
+    })),
+  };
+}
+
+const GraphicVisual: React.FC<{ visual: SceneVisualData }> = ({ visual }) => {
   const frame = useCurrentFrame();
   const opacity = interpolate(frame, [0, 12], [0, 1], { extrapolateRight: "clamp" });
-  const items = splitPhrases(description, 4);
+  const items =
+    visual.points && visual.points.length > 0
+      ? visual.points.slice(0, 4)
+      : splitPhrases(visual.description, 4);
 
   return (
     <div
@@ -68,7 +133,7 @@ const GraphicVisual: React.FC<{ description: string }> = ({ description }) => {
           fontWeight: 700,
         }}
       >
-        Visual Overview
+        Key Takeaways
       </div>
       <div
         style={{
@@ -115,10 +180,10 @@ const GraphicVisual: React.FC<{ description: string }> = ({ description }) => {
   );
 };
 
-const ChartVisual: React.FC<{ description: string }> = ({ description }) => {
+const ChartVisual: React.FC<{ visual: SceneVisualData }> = ({ visual }) => {
   const frame = useCurrentFrame();
   const progress = interpolate(frame, [0, 18], [0, 1], { extrapolateRight: "clamp" });
-  const bars = extractMetrics(description);
+  const { isNumeric, bars } = extractMetrics(visual.description, visual.metrics);
 
   return (
     <div
@@ -132,48 +197,76 @@ const ChartVisual: React.FC<{ description: string }> = ({ description }) => {
       }}
     >
       <div style={{ fontSize: 15, textTransform: "uppercase", letterSpacing: 1.6, color: "#34D399", fontWeight: 700 }}>
-        Change Metrics &amp; Breakdown
+        {isNumeric ? "Change Metrics & Breakdown" : "Change Breakdown"}
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 16, flex: 1, justifyContent: "center" }}>
-        {bars.map((bar, idx) => (
-          <div key={idx} style={{ display: "flex", alignItems: "center", gap: 18 }}>
-            <div style={{ width: 240, color: "#CBD5E1", fontSize: 18, fontWeight: 500, textAlign: "right" }}>
-              {bar.label}
-            </div>
-            <div
-              style={{
-                flex: 1,
-                height: 28,
-                backgroundColor: "rgba(30, 41, 59, 0.95)",
-                borderRadius: 8,
-                overflow: "hidden",
-                border: "1px solid rgba(52, 211, 153, 0.25)",
-              }}
-            >
+      {isNumeric ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, flex: 1, justifyContent: "center" }}>
+          {bars.map((bar, idx) => (
+            <div key={idx} style={{ display: "flex", alignItems: "center", gap: 18 }}>
+              <div style={{ width: 250, color: "#CBD5E1", fontSize: 18, fontWeight: 500, textAlign: "right" }}>
+                {bar.label}
+              </div>
               <div
                 style={{
-                  width: `${bar.value * progress}%`,
-                  height: "100%",
-                  background: "linear-gradient(90deg, #10B981, #38BDF8)",
+                  flex: 1,
+                  height: 28,
+                  backgroundColor: "rgba(30, 41, 59, 0.95)",
                   borderRadius: 8,
+                  overflow: "hidden",
+                  border: "1px solid rgba(52, 211, 153, 0.25)",
                 }}
-              />
+              >
+                <div
+                  style={{
+                    width: `${bar.value * progress}%`,
+                    height: "100%",
+                    background: "linear-gradient(90deg, #10B981, #38BDF8)",
+                    borderRadius: 8,
+                  }}
+                />
+              </div>
+              <div style={{ width: 64, color: "#34D399", fontSize: 18, fontWeight: 700 }}>
+                {bar.raw}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
-      <div style={{ color: "#94A3B8", fontSize: 16, lineHeight: 1.35 }}>{truncateLabel(description, 140)}</div>
+          ))}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, justifyContent: "center" }}>
+          {bars.map((item, idx) => (
+            <div
+              key={idx}
+              style={{
+                backgroundColor: "rgba(30, 41, 59, 0.9)",
+                border: "1px solid rgba(52, 211, 153, 0.3)",
+                borderRadius: 10,
+                padding: "12px 18px",
+                color: "#E2E8F0",
+                fontSize: 19,
+              }}
+            >
+              {item.label}
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ color: "#94A3B8", fontSize: 16, lineHeight: 1.35 }}>{truncateLabel(visual.description, 140)}</div>
     </div>
   );
 };
 
-const SemanticMapVisual: React.FC<{ description: string; evidenceIds: string[] }> = ({
-  description,
-  evidenceIds,
-}) => {
+const SemanticMapVisual: React.FC<{
+  visual: SceneVisualData;
+  evidenceIds: string[];
+  evidenceMap?: Record<string, EvidenceRef>;
+}> = ({ visual, evidenceIds, evidenceMap }) => {
   const frame = useCurrentFrame();
   const opacity = interpolate(frame, [0, 15], [0, 1], { extrapolateRight: "clamp" });
-  const nodes = splitPhrases(description, 5);
+  const nodes =
+    visual.nodes && visual.nodes.length > 0
+      ? visual.nodes.slice(0, 5)
+      : splitPhrases(visual.description, 5);
+  const centerLabel = resolveCenterLabel(visual, evidenceIds, evidenceMap);
   const centerX = 480;
   const centerY = 175;
   const radiusX = 300;
@@ -182,7 +275,7 @@ const SemanticMapVisual: React.FC<{ description: string; evidenceIds: string[] }
   return (
     <div style={{ width: "100%", height: "100%", opacity, display: "flex", flexDirection: "column", padding: "12px 24px" }}>
       <div style={{ fontSize: 15, textTransform: "uppercase", letterSpacing: 1.6, color: "#A78BFA", fontWeight: 700 }}>
-        Semantic Concept Map
+        Component Relationships
       </div>
       <svg viewBox="0 0 960 350" style={{ width: "100%", height: "100%" }}>
         {nodes.map((node, i) => {
@@ -211,12 +304,12 @@ const SemanticMapVisual: React.FC<{ description: string; evidenceIds: string[] }
                 fontWeight="600"
                 fontFamily="Inter, -apple-system, sans-serif"
               >
-                {truncateLabel(node, 28)}
+                {truncateLabel(node, 26)}
               </text>
             </g>
           );
         })}
-        <rect x={centerX - 110} y={centerY - 30} width={220} height={60} rx={30} fill="#312E81" stroke="#A78BFA" strokeWidth="2.5" />
+        <rect x={centerX - 125} y={centerY - 30} width={250} height={60} rx={30} fill="#312E81" stroke="#A78BFA" strokeWidth="2.5" />
         <text
           x={centerX}
           y={centerY + 6}
@@ -226,17 +319,20 @@ const SemanticMapVisual: React.FC<{ description: string; evidenceIds: string[] }
           fontWeight="700"
           fontFamily="Inter, -apple-system, sans-serif"
         >
-          {evidenceIds.length > 0 ? `Change (${evidenceIds.slice(0, 2).join(", ")})` : "Core Change"}
+          {centerLabel}
         </text>
       </svg>
     </div>
   );
 };
 
-const DiagramVisual: React.FC<{ description: string }> = ({ description }) => {
+const DiagramVisual: React.FC<{ visual: SceneVisualData }> = ({ visual }) => {
   const frame = useCurrentFrame();
   const opacity = interpolate(frame, [0, 15], [0, 1], { extrapolateRight: "clamp" });
-  const steps = splitPhrases(description, 4);
+  const steps =
+    visual.steps && visual.steps.length > 0
+      ? visual.steps.slice(0, 4)
+      : splitArrowSteps(visual.description, 4);
   const boxWidth = 200;
   const gap = 36;
   const totalWidth = steps.length * boxWidth + (steps.length - 1) * gap;
@@ -245,7 +341,7 @@ const DiagramVisual: React.FC<{ description: string }> = ({ description }) => {
   return (
     <div style={{ width: "100%", height: "100%", opacity, display: "flex", flexDirection: "column", padding: "12px 24px" }}>
       <div style={{ fontSize: 15, textTransform: "uppercase", letterSpacing: 1.6, color: "#F59E0B", fontWeight: 700 }}>
-        Architecture &amp; Flow Diagram
+        Execution &amp; Data Flow
       </div>
       <svg viewBox="0 0 960 320" style={{ width: "100%", flex: 1 }}>
         <defs>
@@ -299,20 +395,180 @@ const DiagramVisual: React.FC<{ description: string }> = ({ description }) => {
           );
         })}
       </svg>
-      <div style={{ color: "#94A3B8", fontSize: 16, lineHeight: 1.35 }}>{truncateLabel(description, 150)}</div>
+      <div style={{ color: "#94A3B8", fontSize: 16, lineHeight: 1.35 }}>{truncateLabel(visual.description, 150)}</div>
     </div>
   );
 };
 
-export const SceneVisual: React.FC<VisualProps> = ({ type, description, evidenceIds }) => {
-  switch (type) {
+function buildFallbackCodeBlock(
+  visual: SceneVisualData,
+  evidenceIds: string[],
+  evidenceMap?: Record<string, EvidenceRef>,
+): CodeBlock {
+  const firstEv = evidenceIds.map((id) => evidenceMap?.[id]).find((e) => e?.file);
+  const file = visual.file || firstEv?.file || "diff";
+  const hunk = firstEv?.hunk || "";
+  const rawLines = (visual.snippet || visual.description).split("\n").slice(0, 10);
+  const lines: CodeLine[] = rawLines.map((text) => ({
+    text,
+    kind: text.startsWith("+") ? "add" : text.startsWith("-") ? "remove" : "context",
+    highlight: true,
+  }));
+  return { file, hunk, lines };
+}
+
+const CodeVisual: React.FC<{
+  visual: SceneVisualData;
+  evidenceIds: string[];
+  evidenceMap?: Record<string, EvidenceRef>;
+}> = ({ visual, evidenceIds, evidenceMap }) => {
+  const frame = useCurrentFrame();
+  const opacity = interpolate(frame, [0, 12], [0, 1], { extrapolateRight: "clamp" });
+  const block = visual.codeBlock || buildFallbackCodeBlock(visual, evidenceIds, evidenceMap);
+  const hasAnyHighlight = block.lines.some((l) => l.highlight);
+
+  return (
+    <div
+      style={{
+        opacity,
+        width: "100%",
+        height: "100%",
+        display: "flex",
+        flexDirection: "column",
+        padding: "16px 24px",
+        gap: 12,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+          <span
+            style={{
+              fontSize: 13,
+              textTransform: "uppercase",
+              letterSpacing: 1.4,
+              color: "#38BDF8",
+              fontWeight: 700,
+              flexShrink: 0,
+            }}
+          >
+            Code Diff
+          </span>
+          <span
+            style={{
+              fontSize: 14,
+              fontWeight: 600,
+              color: "#E2E8F0",
+              backgroundColor: "rgba(30, 41, 59, 0.95)",
+              border: "1px solid rgba(56, 189, 248, 0.35)",
+              padding: "3px 10px",
+              borderRadius: 6,
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+            }}
+          >
+            {block.file}
+          </span>
+          {block.hunk ? (
+            <span
+              style={{
+                fontSize: 13,
+                color: "#94A3B8",
+                fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {truncateLabel(block.hunk, 64)}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      <div
+        style={{
+          flex: 1,
+          backgroundColor: "#0D1117",
+          border: "1px solid rgba(148, 163, 184, 0.25)",
+          borderRadius: 12,
+          padding: "12px 0",
+          overflow: "hidden",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          fontSize: block.lines.length > 9 ? 14 : 16,
+          lineHeight: 1.45,
+        }}
+      >
+        {block.lines.map((line, idx) => {
+          const isHl = hasAnyHighlight ? Boolean(line.highlight) : line.kind !== "context";
+          const bg =
+            isHl && line.kind === "add"
+              ? "rgba(34, 197, 94, 0.2)"
+              : isHl && line.kind === "remove"
+                ? "rgba(239, 68, 68, 0.2)"
+                : isHl
+                  ? "rgba(56, 189, 248, 0.16)"
+                  : line.kind === "add"
+                    ? "rgba(34, 197, 94, 0.07)"
+                    : line.kind === "remove"
+                      ? "rgba(239, 68, 68, 0.07)"
+                      : "transparent";
+          const accent =
+            isHl && line.kind === "add"
+              ? "#34D399"
+              : isHl && line.kind === "remove"
+                ? "#F87171"
+                : isHl
+                  ? "#38BDF8"
+                  : "transparent";
+          const color =
+            line.kind === "add"
+              ? "#BBF7D0"
+              : line.kind === "remove"
+                ? "#FECACA"
+                : isHl
+                  ? "#F8FAFC"
+                  : "#94A3B8";
+
+          return (
+            <div
+              key={idx}
+              style={{
+                backgroundColor: bg,
+                borderLeft: `4px solid ${accent}`,
+                padding: "2px 16px",
+                color,
+                opacity: hasAnyHighlight && !isHl ? 0.55 : 1,
+                whiteSpace: "pre",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {truncateLabel(line.text, 96)}
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ color: "#94A3B8", fontSize: 16, lineHeight: 1.35 }}>
+        {truncateLabel(visual.description, 150)}
+      </div>
+    </div>
+  );
+};
+
+export const SceneVisual: React.FC<VisualProps> = ({ visual, evidenceIds, evidenceMap }) => {
+  switch (visual.type) {
     case "graphic":
-      return <GraphicVisual description={description} />;
+      return <GraphicVisual visual={visual} />;
     case "chart":
-      return <ChartVisual description={description} />;
+      return <ChartVisual visual={visual} />;
     case "semantic_map":
-      return <SemanticMapVisual description={description} evidenceIds={evidenceIds} />;
+      return <SemanticMapVisual visual={visual} evidenceIds={evidenceIds} evidenceMap={evidenceMap} />;
     case "diagram":
-      return <DiagramVisual description={description} />;
+      return <DiagramVisual visual={visual} />;
+    case "code":
+      return <CodeVisual visual={visual} evidenceIds={evidenceIds} evidenceMap={evidenceMap} />;
   }
 };

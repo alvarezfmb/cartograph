@@ -41,6 +41,11 @@ def adapt_change_model(raw_model: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(groups, list) or not groups:
         raise VideoRenderError("Change analysis produced no intent groups to narrate.")
 
+    hunk_diff_lookup: dict[tuple[str, str], list[str]] = {}
+    for item in raw_model.get("hunk_diffs", []):
+        if isinstance(item, dict) and item.get("file") and item.get("hunk"):
+            hunk_diff_lookup[(str(item["file"]), str(item["hunk"]))] = list(item.get("diff") or [])
+
     intent_groups: list[dict[str, Any]] = []
     all_evidence: list[dict[str, Any]] = []
     seen_refs: dict[tuple[str, str], str] = {}
@@ -55,13 +60,18 @@ def adapt_change_model(raw_model: dict[str, Any]) -> dict[str, Any]:
                 if key not in seen_refs:
                     ev_id = f"e{len(seen_refs) + 1}"
                     seen_refs[key] = ev_id
-                    ev_obj = {"id": ev_id, "file": file_path, "hunk": hunk}
+                    ev_obj: dict[str, Any] = {"id": ev_id, "file": file_path, "hunk": hunk}
+                    if key in hunk_diff_lookup:
+                        ev_obj["diff"] = hunk_diff_lookup[key]
                     all_evidence.append(ev_obj)
                     group_evidence.append(ev_obj)
                 else:
                     ev_id = seen_refs[key]
                     if all(item["id"] != ev_id for item in group_evidence):
-                        group_evidence.append({"id": ev_id, "file": file_path, "hunk": hunk})
+                        dup_obj: dict[str, Any] = {"id": ev_id, "file": file_path, "hunk": hunk}
+                        if key in hunk_diff_lookup:
+                            dup_obj["diff"] = hunk_diff_lookup[key]
+                        group_evidence.append(dup_obj)
 
         intent_groups.append({
             "id": f"g{group_index}",
@@ -131,27 +141,113 @@ def _synthesize_and_time(
     return rel_audio_path, _seconds_to_frames(duration_sec)
 
 
-def extract_evidence_map(change_model: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """Build an id -> {file, hunk} lookup map from a change model."""
-    mapping: dict[str, dict[str, str]] = {}
+def extract_evidence_map(change_model: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Build an id -> {file, hunk, diff?} lookup map from a change model."""
+    mapping: dict[str, dict[str, Any]] = {}
     for item in change_model.get("evidence", []):
         if isinstance(item, dict) and item.get("id") is not None:
-            mapping[str(item["id"])] = {
+            entry: dict[str, Any] = {
                 "file": str(item.get("file", "")),
                 "hunk": str(item.get("hunk", "")),
             }
+            if isinstance(item.get("diff"), list):
+                entry["diff"] = list(item["diff"])
+            mapping[str(item["id"])] = entry
     for group in change_model.get("intent_groups", []):
         if isinstance(group, dict):
             for item in group.get("evidence", []):
                 if isinstance(item, dict) and item.get("id") is not None:
-                    mapping.setdefault(
-                        str(item["id"]),
-                        {
-                            "file": str(item.get("file", "")),
-                            "hunk": str(item.get("hunk", "")),
-                        },
-                    )
+                    entry = {
+                        "file": str(item.get("file", "")),
+                        "hunk": str(item.get("hunk", "")),
+                    }
+                    if isinstance(item.get("diff"), list):
+                        entry["diff"] = list(item["diff"])
+                    mapping.setdefault(str(item["id"]), entry)
     return mapping
+
+
+def _build_code_block(
+    visual: dict[str, Any],
+    evidence_ids: list[str],
+    evidence_map: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    target_file = str(visual.get("file") or "").strip()
+    candidates = [evidence_map[eid] for eid in evidence_ids if eid in evidence_map and evidence_map[eid].get("diff")]
+    if target_file and candidates:
+        matching = [c for c in candidates if c.get("file") == target_file or Path(c.get("file", "")).name == Path(target_file).name]
+        if matching:
+            candidates = matching
+
+    raw_highlights = visual.get("highlight")
+    if isinstance(raw_highlights, str):
+        highlight_terms = [raw_highlights.strip()] if raw_highlights.strip() else []
+    elif isinstance(raw_highlights, list):
+        highlight_terms = [str(x).strip() for x in raw_highlights if str(x).strip()]
+    else:
+        highlight_terms = []
+
+    if candidates:
+        chosen = candidates[0]
+        raw_lines = [str(l) for l in chosen["diff"]]
+        file_label = str(chosen.get("file", target_file))
+        hunk_label = str(chosen.get("hunk", ""))
+    elif isinstance(visual.get("snippet"), str) and visual["snippet"].strip():
+        raw_lines = visual["snippet"].splitlines()
+        file_label = target_file or "code"
+        hunk_label = ""
+    else:
+        return None
+
+    parsed: list[dict[str, Any]] = []
+    for line in raw_lines:
+        if line.startswith("+"):
+            kind = "add"
+        elif line.startswith("-"):
+            kind = "remove"
+        else:
+            kind = "context"
+        lower = line.lower()
+        is_hl = any(term.lower() in lower for term in highlight_terms) if highlight_terms else False
+        parsed.append({"text": line, "kind": kind, "highlight": is_hl})
+
+    if not any(item["highlight"] for item in parsed):
+        for item in parsed:
+            if item["kind"] in ("add", "remove"):
+                item["highlight"] = True
+
+    max_visible = 12
+    if len(parsed) > max_visible:
+        first_hl = next((i for i, item in enumerate(parsed) if item["highlight"]), 0)
+        start = max(0, first_hl - 2)
+        end = min(len(parsed), start + max_visible)
+        if end - start < max_visible:
+            start = max(0, end - max_visible)
+        parsed = parsed[start:end]
+
+    return {"file": file_label, "hunk": hunk_label, "lines": parsed}
+
+
+def _enrich_visual(
+    visual: dict[str, Any],
+    evidence_ids: list[str],
+    evidence_map: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    enriched = dict(visual)
+    if enriched.get("type") == "code" and not enriched.get("codeBlock"):
+        code_block = _build_code_block(enriched, evidence_ids, evidence_map)
+        if code_block:
+            enriched["codeBlock"] = code_block
+    if enriched.get("type") == "semantic_map" and not enriched.get("center"):
+        names: list[str] = []
+        for eid in evidence_ids:
+            f = evidence_map.get(eid, {}).get("file", "")
+            base = Path(f).name if f else ""
+            if base and base not in names:
+                names.append(base)
+        if names:
+            enriched["center"] = " & ".join(names[:2]) if len(names) <= 2 else f"{names[0]} (+{len(names) - 1})"
+    return enriched
 
 
 def render_storyboard_to_video(
@@ -160,7 +256,7 @@ def render_storyboard_to_video(
     title: str = "Repository Change Walkthrough",
     tts_settings: TTSSettings | None = None,
     synthesizer: Callable[[str, str | Path, TTSSettings], Path] = synthesize_speech,
-    evidence_map: dict[str, dict[str, str]] | None = None,
+    evidence_map: dict[str, dict[str, Any]] | None = None,
 ) -> Path:
     """Synthesize narration, generate subtitle timings, and render MP4 via Remotion."""
     if not (RENDERER_DIR / "node_modules").is_dir():
@@ -202,6 +298,7 @@ def render_storyboard_to_video(
         opening_rel, opening_frames = results[0]
         scene_results = iter(results[1:])
 
+        ev_lookup = evidence_map or {}
         rendered_sections: list[dict[str, Any]] = []
         for section in storyboard_data["sections"]:
             rendered_scenes: list[dict[str, Any]] = []
@@ -209,7 +306,7 @@ def render_storyboard_to_video(
                 audio_rel, frames = next(scene_results)
                 rendered_scenes.append({
                     "layer": scene["layer"],
-                    "visual": scene["visual"],
+                    "visual": _enrich_visual(scene["visual"], scene["evidence_ids"], ev_lookup),
                     "narration": scene["narration"],
                     "evidence_ids": scene["evidence_ids"],
                     "audioFile": audio_rel,
@@ -221,6 +318,10 @@ def render_storyboard_to_video(
                 "scenes": rendered_scenes,
             })
 
+        slim_evidence_map = {
+            eid: {"file": info.get("file", ""), "hunk": info.get("hunk", "")}
+            for eid, info in ev_lookup.items()
+        }
         props = {
             "title": title,
             "opening": {
@@ -230,7 +331,7 @@ def render_storyboard_to_video(
                 "subtitles": build_subtitle_cues(storyboard_data["opening_summary"], opening_frames),
             },
             "sections": rendered_sections,
-            "evidenceMap": evidence_map or {},
+            "evidenceMap": slim_evidence_map,
         }
 
         with tempfile.TemporaryDirectory() as tmp_dir:

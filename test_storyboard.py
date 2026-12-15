@@ -43,6 +43,23 @@ class StoryboardValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(StoryboardValidationError, "sections\\[0\\]"):
             validate_storyboard(self.storyboard, self.model)
 
+    def test_accepts_code_visual_type(self):
+        self.storyboard["sections"][0]["scenes"][0]["visual"] = {
+            "type": "code",
+            "description": "Highlights the new context argument",
+            "file": "app.py",
+            "highlight": ["ctx"],
+        }
+        validate_storyboard(self.storyboard, self.model)
+
+    def test_rejects_non_numeric_chart_visual(self):
+        self.storyboard["sections"][0]["scenes"][0]["visual"] = {
+            "type": "chart",
+            "description": "Just a text summary without numeric metrics",
+        }
+        with self.assertRaisesRegex(StoryboardValidationError, "chart"):
+            validate_storyboard(self.storyboard, self.model)
+
     def test_rejects_unknown_evidence(self):
         self.storyboard["sections"][0]["scenes"][0]["evidence_ids"] = ["missing"]
         with self.assertRaisesRegex(StoryboardValidationError, "unknown IDs"):

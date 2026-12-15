@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 
 import cartograph
 from render_video import (
+    _build_code_block,
     adapt_change_model,
     build_subtitle_cues,
     extract_evidence_map,
@@ -229,6 +230,35 @@ class AdapterAndSubtitlesTests(unittest.TestCase):
         self.assertEqual(ev[0]["file"], "foo.py")
         self.assertEqual(ev[0]["hunks"][0]["header"], "@@ -1,2 +1,3 @@")
 
+    def test_adapt_change_model_propagates_hunk_diffs_and_highlights_code(self):
+        raw = {
+            "selected_range": "HEAD",
+            "commits": ["abc123"],
+            "groups": [{
+                "intent": "Add API key header",
+                "purpose": "Authenticate Gemini requests",
+                "likely_impact": "Requests succeed",
+                "claims": [{"claim": "Adds x-goog-api-key", "evidence": [{"file": "tts.py", "hunk": "@@ -10,2 +10,3 @@"}]}],
+            }],
+            "hunk_diffs": [{
+                "file": "tts.py",
+                "hunk": "@@ -10,2 +10,3 @@",
+                "diff": [" headers = {", '+     "x-goog-api-key": settings.api_key,', " }"],
+            }],
+        }
+        adapted = adapt_change_model(raw)
+        ev_map = extract_evidence_map(adapted)
+        block = _build_code_block(
+            {"type": "code", "description": "Auth header", "file": "tts.py", "highlight": ["x-goog-api-key"]},
+            ["e1"],
+            ev_map,
+        )
+        self.assertIsNotNone(block)
+        assert block is not None
+        self.assertEqual(block["file"], "tts.py")
+        self.assertFalse(block["lines"][0]["highlight"])
+        self.assertTrue(block["lines"][1]["highlight"])
+
     def test_run_end_to_end_saves_storyboard_json(self):
         raw = {
             "selected_range": "HEAD",
@@ -301,6 +331,17 @@ class EndToEndRenderTests(unittest.TestCase):
                             "narration": "The CLI orchestrates analysis, audio synthesis, and rendering.",
                             "evidence_ids": ["e1"],
                         },
+                        {
+                            "layer": "implementation",
+                            "visual": {
+                                "type": "code",
+                                "description": "Highlights the new code diff view.",
+                                "file": "render_video.py",
+                                "highlight": ["render_storyboard_to_video"],
+                            },
+                            "narration": "Real diff lines are highlighted directly inside the video.",
+                            "evidence_ids": ["e1"],
+                        },
                     ],
                 }
             ],
@@ -315,7 +356,13 @@ class EndToEndRenderTests(unittest.TestCase):
                 title="Test Commit Walkthrough",
                 tts_settings=settings,
                 synthesizer=_generate_dummy_mp3,
-                evidence_map={"e1": {"file": "render_video.py", "hunk": "@@ -1,10 +1,20 @@"}},
+                evidence_map={
+                    "e1": {
+                        "file": "render_video.py",
+                        "hunk": "@@ -1,10 +1,20 @@",
+                        "diff": [" def main():", "+    render_storyboard_to_video(sb)", "     return 0"],
+                    }
+                },
             )
             self.assertTrue(result_path.is_file())
             self.assertGreater(result_path.stat().st_size, 1000)

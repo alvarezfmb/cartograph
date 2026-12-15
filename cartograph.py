@@ -129,7 +129,12 @@ def request_model(prompt, evidence):
     try:
         with urllib.request.urlopen(request, timeout=90) as response:
             content = json.loads(response.read())["choices"][0]["message"]["content"]
-            return _parse_json_lenient(content)
+            parsed = _parse_json_lenient(content)
+            if isinstance(parsed, list):
+                parsed = {"groups": parsed}
+            if not isinstance(parsed, dict):
+                raise AnalysisError("AI returned a non-object JSON payload.")
+            return parsed
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -170,14 +175,24 @@ def parse_diff_evidence(diff, changed_paths=None):
     return evidence
 
 
+def _hunk_start_line(header):
+    match = re.match(r"^@@ -(\d+)", str(header or "").strip())
+    return int(match.group(1)) if match else None
+
+
 def _validate_and_normalize_refs(model, prompt_evidence):
+    if not isinstance(model, dict) or not isinstance(model.get("groups"), list):
+        raise AnalysisError("AI response did not contain a valid 'groups' list.")
     valid_refs = {(item["file"], hunk["header"]) for item in prompt_evidence for hunk in item["hunks"]}
     prefix_map = {}
+    file_hunks = {}
     for item in prompt_evidence:
-        for hunk in item["hunks"]:
-            prefix = _hunk_range_prefix(hunk["header"])
+        headers = [hunk["header"] for hunk in item["hunks"]]
+        file_hunks[item["file"]] = headers
+        for header in headers:
+            prefix = _hunk_range_prefix(header)
             if prefix:
-                prefix_map.setdefault((item["file"], prefix), hunk["header"])
+                prefix_map.setdefault((item["file"], prefix), header)
 
     for group in model.get("groups", []):
         for claim in group.get("claims", []):
@@ -191,7 +206,47 @@ def _validate_and_normalize_refs(model, prompt_evidence):
                 if canonical:
                     reference["hunk"] = canonical
                     continue
+                candidates = file_hunks.get(file_path)
+                start_line = _hunk_start_line(hunk_header)
+                if candidates and start_line is not None:
+                    best = min(
+                        candidates,
+                        key=lambda h: abs((_hunk_start_line(h) or 0) - start_line),
+                    )
+                    best_line = _hunk_start_line(best)
+                    if best_line is not None and abs(best_line - start_line) <= 25:
+                        reference["hunk"] = best
+                        continue
                 raise AnalysisError("AI returned an evidence reference that does not match the supplied diff.")
+
+
+def _compact_hunk_lines(diff_lines, max_lines=18):
+    if len(diff_lines) <= max_lines:
+        return list(diff_lines)
+    # Keep changed lines and immediate context around the first cluster of edits.
+    first_change = next((i for i, l in enumerate(diff_lines) if l.startswith(("+", "-"))), 0)
+    start = max(0, first_change - 2)
+    end = min(len(diff_lines), start + max_lines)
+    return list(diff_lines[start:end])
+
+
+def _attach_hunk_diffs(model, evidence):
+    lookup = {
+        (item["file"], hunk["header"]): hunk["diff"]
+        for item in evidence
+        for hunk in item["hunks"]
+    }
+    cited = {}
+    for group in model.get("groups", []):
+        for claim in group.get("claims", []):
+            for ref in claim.get("evidence", []):
+                key = (ref.get("file"), ref.get("hunk"))
+                if key in lookup and key not in cited:
+                    cited[key] = _compact_hunk_lines(lookup[key])
+    model["hunk_diffs"] = [
+        {"file": file_path, "hunk": hunk_header, "diff": lines}
+        for (file_path, hunk_header), lines in cited.items()
+    ]
 
 
 def _analyze_evidence(raw_prompt, evidence, selected, commits):
@@ -204,6 +259,7 @@ def _analyze_evidence(raw_prompt, evidence, selected, commits):
         try:
             model = request_model(prompt, prompt_evidence)
             _validate_and_normalize_refs(model, prompt_evidence)
+            _attach_hunk_diffs(model, evidence)
             model.update({"selected_range": selected, "commits": commits})
             return model
         except AnalysisError as exc:

@@ -116,53 +116,62 @@ const SceneSlide: React.FC<{
         }}
       >
         <SceneVisual
-          type={scene.visual.type}
-          description={scene.visual.description}
+          visual={scene.visual}
           evidenceIds={scene.evidence_ids}
+          evidenceMap={evidenceMap}
         />
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 13, color: "#64748B", fontWeight: 600, textTransform: "uppercase" }}>
-          Evidence:
-        </span>
-        {scene.evidence_ids.slice(0, 3).map((id) => {
-          const info = evidenceMap?.[id];
-          const label = info?.file ? `${info.file} (${id})` : id;
-          return (
-            <span
-              key={id}
-              style={{
-                fontSize: 13,
-                color: "#94A3B8",
-                backgroundColor: "rgba(30, 41, 59, 0.9)",
-                border: "1px solid rgba(148, 163, 184, 0.2)",
-                padding: "3px 10px",
-                borderRadius: 6,
-                fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                maxWidth: 340,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {label}
+      {(() => {
+        const labels: string[] = [];
+        for (const id of scene.evidence_ids) {
+          const file = evidenceMap?.[id]?.file;
+          const label = file || id;
+          if (!labels.includes(label)) {
+            labels.push(label);
+          }
+        }
+        if (labels.length === 0) return null;
+        return (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13, color: "#64748B", fontWeight: 600, textTransform: "uppercase" }}>
+              Files:
             </span>
-          );
-        })}
-        {scene.evidence_ids.length > 3 ? (
-          <span
-            style={{
-              fontSize: 13,
-              color: "#64748B",
-              padding: "3px 6px",
-              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-            }}
-          >
-            +{scene.evidence_ids.length - 3} more
-          </span>
-        ) : null}
-      </div>
+            {labels.slice(0, 3).map((label) => (
+              <span
+                key={label}
+                style={{
+                  fontSize: 13,
+                  color: "#94A3B8",
+                  backgroundColor: "rgba(30, 41, 59, 0.9)",
+                  border: "1px solid rgba(148, 163, 184, 0.2)",
+                  padding: "3px 10px",
+                  borderRadius: 6,
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                  maxWidth: 340,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {label}
+              </span>
+            ))}
+            {labels.length > 3 ? (
+              <span
+                style={{
+                  fontSize: 13,
+                  color: "#64748B",
+                  padding: "3px 6px",
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                }}
+              >
+                +{labels.length - 3} more
+              </span>
+            ) : null}
+          </div>
+        );
+      })()}
 
       <Subtitles cues={scene.subtitles} />
     </AbsoluteFill>

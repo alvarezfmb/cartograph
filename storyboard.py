@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-VISUAL_TYPES = {"graphic", "chart", "semantic_map", "diagram"}
+VISUAL_TYPES = {"graphic", "chart", "semantic_map", "diagram", "code"}
 LAYERS = {"overview", "intent", "architecture", "implementation"}
 
 
@@ -131,8 +131,16 @@ def validate_storyboard(storyboard: dict[str, Any], change_model: dict[str, Any]
         for scene_index, scene in enumerate(scenes):
             path = f"sections[{section_index}].scenes[{scene_index}]"
             require(isinstance(scene, dict), f"{path} must be an object")
-            require(scene.get("visual", {}).get("type") in VISUAL_TYPES, f"{path}.visual.type must be one of {', '.join(sorted(VISUAL_TYPES))}")
-            require(isinstance(scene.get("visual", {}).get("description"), str) and scene["visual"]["description"].strip(), f"{path}.visual.description must specify deterministic rendering content")
+            visual = scene.get("visual")
+            require(isinstance(visual, dict), f"{path}.visual must be an object")
+            vtype = visual.get("type")
+            require(vtype in VISUAL_TYPES, f"{path}.visual.type must be one of {', '.join(sorted(VISUAL_TYPES))}")
+            vdesc = visual.get("description")
+            require(isinstance(vdesc, str) and vdesc.strip(), f"{path}.visual.description must specify deterministic rendering content")
+            if vtype == "chart":
+                has_metrics = isinstance(visual.get("metrics"), list) and len(visual["metrics"]) >= 2
+                has_numbers = len(re.findall(r"\d+(?:\.\d+)?", vdesc)) >= 2
+                require(has_metrics or has_numbers, f"{path}.visual chart requires real numeric Label: Value pairs or metrics; use graphic or code when there are no numeric metrics")
             require(isinstance(scene.get("narration"), str) and scene["narration"].strip(), f"{path}.narration must be non-empty text")
             layer = scene.get("layer")
             require(layer in LAYERS, f"{path}.layer must be one of {', '.join(sorted(LAYERS))}")
@@ -151,7 +159,16 @@ def create_storyboard(change_model: dict[str, Any], settings: AISettings | None 
 
     analysis = run("Change explanation specialist: summarize each intent group using only supplied evidence; preserve evidence IDs. Return JSON.", {"change_model": change_model})
     designer_role = (
-        "Instructional designer: return JSON matching storyboard contract. Include opening_summary and sections (exact count matching input intent_groups). Each section has relevance and scenes; within each section, layers progress overview, intent, architecture, implementation. Each scene has layer, visual {type, description}, narration, evidence_ids. Supported visual types: graphic, chart, semantic_map, diagram (use 'Step A -> Step B -> Step C' for diagrams and 'Label: Value' pairs for charts). Cite only supplied evidence IDs; no invented facts."
+        "Instructional designer: return JSON matching storyboard contract. Include opening_summary and sections (exact count matching input intent_groups). "
+        "Each section has relevance and scenes; within each section, layers progress overview, intent, architecture, implementation. "
+        "Each scene has layer, visual {type, description, ...}, narration, evidence_ids. Cite only supplied evidence IDs; no invented facts.\n\n"
+        "VISUAL SELECTION PROCESS — do NOT force specialized visuals where they do not fit. Choose the single clearest visual type per scene:\n"
+        "1. 'code': Use whenever quoting or explaining concrete code, functions, signatures, or diff hunks (especially implementation scenes). "
+        "Include 'file' (exact filename from cited evidence) and 'highlight' (array of 1-3 short exact tokens or lines from that evidence's diff to spotlight).\n"
+        "2. 'diagram': Use ONLY when explaining a real multi-step execution or data flow. Put concise steps in 'steps' (array of 2-4 labels) or 'Step A -> Step B -> Step C' in 'description'.\n"
+        "3. 'semantic_map': Use ONLY when showing how 3-5 distinct components relate to one central concept. Include a clear human-readable 'center' (2-4 words, NEVER an evidence ID like 'e1') and 'nodes' (array of 3-5 short labels).\n"
+        "4. 'chart': Use ONLY when the diff has real quantitative counts/metrics to compare (e.g., 'Files Updated: 8, Tests Added: 3'). Never invent numbers or use 'chart' for non-numeric lists.\n"
+        "5. 'graphic': Use for conceptual motivation, summaries, or before/after takeaways (optionally include 'points': array of 2-4 concise bullets)."
     )
     payload: dict[str, Any] = {"change_model": change_model, "change_explanation": analysis}
     for attempt in range(2):
